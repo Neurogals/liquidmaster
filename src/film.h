@@ -8,10 +8,12 @@ typedef struct {
     float pin, extension, offset, drift, stretch;
     float bond, sag, contact_time;
     unsigned id, peer_id, partner;
+    uint8_t hue;
 } lm_thread;
 
 typedef struct {
     float wet[LM_GRID * LM_GRID], next[LM_GRID * LM_GRID];
+    uint8_t hue[LM_GRID * LM_GRID], next_hue[LM_GRID * LM_GRID];
     lm_thread threads[LM_THREADS];
     unsigned next_id;
     float dry_age;

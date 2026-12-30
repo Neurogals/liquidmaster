@@ -10,7 +10,7 @@ int main(void) {
     lm_film film={0};
     clock_t start=clock();
     for(int i=0;i<1800;i++){
-        if(i%30==0)lm_burst(&flow,&mask,720,12,0,6,1.2f);
+        if(i%30==0)lm_burst(&flow,&mask,720,12,0,6,1.2f,false);
         lm_step(&flow,&mask,1.f/60,1,15,30,15);
         lm_film_step(&film,&flow,&mask,1.f/60,3,30,15,720);
         lm_density(&film,&flow,&mask,15,1,0,0,rgba);

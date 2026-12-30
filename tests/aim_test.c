@@ -24,7 +24,7 @@ int main(void){
     lm_mask m={.alpha=alpha,.width=128,.height=128,.valid=true,.x=.5f,.y=.56f};
     for(int mode=0;mode<3;mode++){
         lm_flow f={.aim=mode==0?0:mode==1?9:71};
-        lm_burst(&f,&m,720,12,0,6,1.2f);
+        lm_burst(&f,&m,720,12,0,6,1.2f,false);
         assert(f.count==720);
         int hit=0,upper=0,hat=0;
         for(int i=0;i<64;i++){

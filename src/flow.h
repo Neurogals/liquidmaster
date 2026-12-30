@@ -9,6 +9,7 @@ typedef struct {
     float x, y, vx, vy, radius, age, attached_age, contact_after;
     float runoff;
     int link;
+    uint8_t hue;
     bool attached;
 } lm_drop;
 
@@ -27,7 +28,7 @@ typedef struct {
 } lm_mask;
 
 void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
-              unsigned edge, float volume, float spread);
+              unsigned edge, float volume, float spread, bool rainbow);
 void lm_step(lm_flow *flow, const lm_mask *mask, float dt, float viscosity,
              float flight, float hold, float fade);
 float lm_opacity(const lm_drop *drop, float flight, float hold, float fade);
