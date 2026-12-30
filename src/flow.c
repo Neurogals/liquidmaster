@@ -37,7 +37,7 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
                 }
     static const float zones[] = {.20f,.075f,.44f,.67f,.31f,.54f,.13f,.78f,.24f,.06f,.38f,.62f};
     for (unsigned jet = 0; jet < jets; jet++) {
-        uint8_t jet_hue = rainbow ? (uint8_t)(255u * jet / jets) : 0;
+        uint8_t jet_hue = rainbow ? (uint8_t)(sample(flow) * 256.0f) : 0;
         unsigned side = edge ? edge : 1 + (unsigned)(sample(flow) * 4);
         float lane = 0.18f + 0.64f * sample(flow);
         float x = side == 1 ? -0.02f : side == 2 ? 1.02f : lane;
