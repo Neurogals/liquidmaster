@@ -19,7 +19,7 @@ jobs:
       - name: Simulation tests
         run: |
           set -euo pipefail
-          for t in flow film drip anchor bridge aim; do
+          for t in flow film drip anchor bridge aim rainbow; do
             cc -std=c17 -Wall -Wextra -Werror -I src \
               "tests/${t}_test.c" src/film.c src/flow.c -lm -o "/tmp/${t}_test"
             "/tmp/${t}_test"

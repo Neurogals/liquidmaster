@@ -192,6 +192,7 @@ static void defaults(obs_data_t *s)
     obs_data_set_default_int(s, "aim", -1);
     obs_data_set_default_int(s, "jets", 2);
     obs_data_set_default_int(s, "color", 0xe9a33c);
+    obs_data_set_default_bool(s, "rainbow", false);
     obs_data_set_default_double(s, "opacity", 0.80);
     obs_data_set_default_double(s, "volume", 1.2);
     obs_data_set_default_double(s, "spread", 0.24);
@@ -219,6 +220,7 @@ static obs_properties_t *properties(void *data)
     obs_properties_add_float_slider(p, "volume", "Burst volume", 0.2, 6.0, 0.1);
     obs_properties_add_float_slider(p, "spread", "Spread", 0.02, 1.20, 0.01);
     obs_properties_add_color(p, "color", "Liquid color");
+    obs_properties_add_bool(p, "rainbow", "Rainbow bursts (multicolor jets)");
     obs_properties_add_float_slider(p, "opacity", "Opacity", 0.05, 3.0, 0.01);
     obs_properties_add_float_slider(p, "viscosity", "Viscosity", 0, 3, 0.01);
     obs_properties_add_float_slider(p, "flight", "Splash lifetime (s)", 0.5, 15, 0.05);
@@ -356,6 +358,19 @@ static uint32_t tinted(uint32_t color, float a)
     return (color & 0x00ffffff) | ((uint32_t)(255 * fminf(1, fmaxf(0, a))) << 24);
 }
 
+static float hue_chan(float h, float offset)
+{
+    return fminf(1, fmaxf(0, fabsf(fmodf(h + offset, 1.0f) * 6.0f - 3.0f) - 1.0f));
+}
+
+static uint32_t hue_rgb(uint8_t hue)
+{
+    float h = hue / 255.0f;
+    return (uint32_t)(255 * hue_chan(h, 0)) |
+           ((uint32_t)(255 * hue_chan(h, 0.6667f)) << 8) |
+           ((uint32_t)(255 * hue_chan(h, 0.3333f)) << 16);
+}
+
 static void draw_arch(const liquid_filter *f, const lm_thread *a, uint32_t color,
                       float opacity, float lead_x, float lead_y)
 {
@@ -396,8 +411,8 @@ static void draw_arch(const liquid_filter *f, const lm_thread *a, uint32_t color
     }
 }
 
-static void draw_threads(const liquid_filter *f, uint32_t color, float opacity,
-                         float lead_x, float lead_y)
+static void draw_threads(const liquid_filter *f, uint32_t color, bool rainbow,
+                         float opacity, float lead_x, float lead_y)
 {
     gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
     struct vec4 white;
@@ -409,8 +424,9 @@ static void draw_threads(const liquid_filter *f, uint32_t color, float opacity,
             const lm_thread *t = &f->film.threads[i];
             if (t->mass <= 0)
                 continue;
+            uint32_t thread_color = rainbow ? hue_rgb(t->hue) : color;
             float x = (t->x + lead_x) * f->width, y = (t->y + lead_y) * f->height;
-            draw_arch(f, t, color, opacity, lead_x, lead_y);
+            draw_arch(f, t, thread_color, opacity, lead_x, lead_y);
             float length = fmaxf(2, t->length * f->height);
             float scale = fminf(f->width, f->height);
             float root = fminf(0.019f * scale, (0.0015f + sqrtf(t->mass) * 0.006f) * scale);
@@ -438,7 +454,7 @@ static void draw_threads(const liquid_filter *f, uint32_t color, float opacity,
                 float a = alpha * (0.18f + 0.54f * fminf(1, r / root));
                 float bands[] = {-1, -0.75f, -0.42f, 0.67f, 1};
                 for (int j = 0; j < 4; j++) {
-                    uint32_t c = j == 1 ? 0x00ffffff : color;
+                    uint32_t c = j == 1 ? 0x00ffffff : thread_color;
                     float shine = j == 1 ? 1.92f : j == 2 ? 0.56f : 0.92f;
                     uint32_t top = tinted(c, prev_alpha * shine), bottom = tinted(c, a * shine);
                     float l = bands[j], rgt = bands[j + 1];
@@ -459,7 +475,7 @@ static void draw_threads(const liquid_filter *f, uint32_t color, float opacity,
     }
 }
 
-static void draw_liquid(liquid_filter *f, uint32_t color, float opacity, float flight, float viscosity)
+static void draw_liquid(liquid_filter *f, uint32_t color, bool rainbow, float opacity, float flight, float viscosity)
 {
     unsigned width = f->mask.width, height = f->mask.height;
     float delay = fminf(0.036f, fmaxf(0, f->render_time - f->mask_at));
@@ -476,14 +492,15 @@ static void draw_liquid(liquid_filter *f, uint32_t color, float opacity, float f
     gs_effect_set_texture(gs_effect_get_param_by_name(shader, "avatar"), gs_texrender_get_texture(f->source_capture));
     gs_effect_set_vec4(gs_effect_get_param_by_name(shader, "tint"), &tint);
     gs_effect_set_vec2(gs_effect_get_param_by_name(shader, "pixel"), &pixel);
+    gs_effect_set_float(gs_effect_get_param_by_name(shader, "rainbow"), rainbow ? 1.0f : 0.0f);
     while (gs_effect_loop(shader, "Draw"))
         gs_draw_sprite(f->density_texture, 0, f->width, f->height);
     if (f->film.active)
-        draw_threads(f, color, opacity, lead_x, lead_y);
+        draw_threads(f, color, rainbow, opacity, lead_x, lead_y);
 }
 
-static void draw_drops(const liquid_filter *f, uint32_t color, float opacity,
-                       float flight, float hold, float fade, float viscosity)
+static void draw_drops(const liquid_filter *f, uint32_t color, bool rainbow,
+                       float opacity, float flight, float hold, float fade, float viscosity)
 {
     static const float circle[8][2] = {
         {1,0}, {0.7071f,0.7071f}, {0,1}, {-0.7071f,0.7071f},
@@ -503,8 +520,9 @@ static void draw_drops(const liquid_filter *f, uint32_t color, float opacity,
             unsigned a = (unsigned)(255 * opacity * lm_opacity(d, flight, hold, fade));
             if (!a)
                 continue;
-            uint32_t fill = (color & 0x00ffffff) | (a << 24);
-            uint32_t rim = (color & 0x00ffffff) | ((a / 2) << 24);
+            uint32_t drop_color = rainbow ? hue_rgb(d->hue) : color;
+            uint32_t fill = (drop_color & 0x00ffffff) | (a << 24);
+            uint32_t rim = (drop_color & 0x00ffffff) | ((a / 2) << 24);
             float x = (d->x + (d->attached ? lead_x : 0)) * f->width;
             float y = (d->y + (d->attached ? lead_y : 0)) * f->height;
             float r = d->radius * base;
@@ -520,7 +538,7 @@ static void draw_drops(const liquid_filter *f, uint32_t color, float opacity,
                 if (distance > 0.1f) {
                     unsigned other_a = (unsigned)(255 * opacity * lm_opacity(other, flight, hold, fade));
                     unsigned bridge_a = a < other_a ? a : other_a;
-                    uint32_t bridge = (color & 0x00ffffff) | ((bridge_a * 4 / 5) << 24);
+                    uint32_t bridge = (drop_color & 0x00ffffff) | ((bridge_a * 4 / 5) << 24);
                     float nx = (y - yy) / distance, ny = (xx - x) / distance;
                     float ra = r * 0.58f, rb = other->radius * base * 0.58f;
                     vertex(x + nx * ra, y + ny * ra, bridge);
@@ -623,7 +641,8 @@ static void render(void *data, gs_effect_t *unused)
         f->flow.aim = 1 + (int)fmax(-1, fmin(100, (double)obs_data_get_int(s, "aim")));
         unsigned before = f->flow.count;
         lm_burst(&f->flow, &f->mask, b.particles, jets, edge,
-                 number(s, "volume", 0.2f, 6), number(s, "spread", 0.02f, 1.20f));
+                 number(s, "volume", 0.2f, 6), number(s, "spread", 0.02f, 1.20f),
+                 obs_data_get_bool(s, "rainbow"));
         if (f->flow.count > before && obs_source_active(parent))
             lm_sound_trigger(obs_data_get_int(s, "sound_bus"));
     }
@@ -643,11 +662,12 @@ static void render(void *data, gs_effect_t *unused)
     draw_texture(texture, f->width, f->height);
     gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
     uint32_t color = (uint32_t)obs_data_get_int(s, "color");
+    bool rainbow = obs_data_get_bool(s, "rainbow");
     float opacity = number(s, "opacity", 0.05f, 3);
     if (combined)
-        draw_liquid(f, color, opacity, flight, viscosity);
+        draw_liquid(f, color, rainbow, opacity, flight, viscosity);
     else
-        draw_drops(f, color, fminf(1, opacity), flight, hold, fade, viscosity);
+        draw_drops(f, color, rainbow, fminf(1, opacity), flight, hold, fade, viscosity);
     gs_blend_state_pop();
     obs_data_release(s);
 }
