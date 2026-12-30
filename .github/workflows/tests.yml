@@ -1,0 +1,42 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  c-tests:
+    name: C unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Simulation tests
+        run: |
+          set -euo pipefail
+          for t in flow film drip anchor bridge aim; do
+            cc -std=c17 -Wall -Wextra -Werror -I src \
+              "tests/${t}_test.c" src/film.c src/flow.c -lm -o "/tmp/${t}_test"
+            "/tmp/${t}_test"
+          done
+
+      - name: Remote queue test
+        run: |
+          set -euo pipefail
+          cc -std=c17 -Wall -Wextra -Werror -I src \
+            tests/remote_test.c -lm -o /tmp/remote_test
+          /tmp/remote_test
+
+      - name: Fetch OBS headers for sound test
+        run: |
+          git clone --depth 1 --filter=blob:none --sparse \
+            https://github.com/obsproject/obs-studio.git /tmp/obs-studio
+          git -C /tmp/obs-studio sparse-checkout set libobs
+
+      - name: Sound test
+        run: bash tests/sound_test.sh /tmp/obs-studio
