@@ -25,8 +25,16 @@ int main(void)
             seen |= multi.drops[j].hue == multi.drops[i].hue;
         distinct += !seen;
     }
-    assert(distinct == 6);
-    puts("PASS: mono burst keeps one color, rainbow burst gives each jet its own hue");
+    assert(distinct >= 2);
+
+    lm_flow again = {.rng = 12345};
+    lm_burst(&again, &mask, 720, 6, 1, 3, 0.5f, true);
+    assert(again.count == multi.count);
+    bool any_diff = false;
+    for (unsigned i = 0; i < multi.count; i++)
+        any_diff |= again.drops[i].hue != multi.drops[i].hue;
+    assert(any_diff);
+    puts("PASS: mono burst keeps one color, rainbow burst draws a random hue per jet");
 
     lm_film film = {0};
     lm_flow drip = {0};
