@@ -1,0 +1,11 @@
+{
+  "requestType": "SetSourceFilterSettings",
+  "requestData": {
+    "sourceName": "AVATAR",
+    "filterName": "Liquidmaster",
+    "overlay": true,
+    "filterSettings": {
+      "lm_chat": true
+    }
+  }
+}

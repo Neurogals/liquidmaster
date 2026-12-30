@@ -1,0 +1,37 @@
+#ifndef LIQUIDMASTER_EFFECT_H
+#define LIQUIDMASTER_EFFECT_H
+
+static const char liquid_effect[] =
+    "uniform float4x4 ViewProj;\n"
+    "uniform texture2d image;\n"
+    "uniform texture2d avatar;\n"
+    "uniform float4 tint;\n"
+    "uniform float2 pixel;\n"
+    "sampler_state LinearClamp { Filter = Linear; AddressU = Clamp; AddressV = Clamp; };\n"
+    "struct Vert { float4 pos : POSITION; float2 uv : TEXCOORD0; };\n"
+    "Vert VS(Vert v) { v.pos = mul(float4(v.pos.xyz, 1.0), ViewProj); return v; }\n"
+    "float thick(float2 uv) { float4 v = image.Sample(LinearClamp, uv); return max(v.r, v.g); }\n"
+    "float4 PS(Vert v) : TARGET {\n"
+    "    float4 field = image.Sample(LinearClamp, v.uv);\n"
+    "    float d = max(field.r, field.g);\n"
+    "    if (d < 0.032) return float4(0.0, 0.0, 0.0, 0.0);\n"
+    "    float2 du = float2(pixel.x * 0.64, 0.0);\n"
+    "    float2 dv = float2(0.0, pixel.y * 0.64);\n"
+    "    float2 grad = float2(thick(v.uv + du) - thick(v.uv - du), thick(v.uv + dv) - thick(v.uv - dv));\n"
+    "    float3 n = normalize(float3(-grad * 3.2, 1.0));\n"
+    "    float rim = (1.0 - n.z) * (1.0 - n.z);\n"
+    "    float light = saturate(dot(n, float3(-0.43, -0.57, 0.70)));\n"
+    "    float shine = pow(light, 24.0) + 0.32 * rim;\n"
+    "    float coverage = smoothstep(0.052, 0.155, d);\n"
+    "    float3 gel = tint.rgb * (0.82 + 0.18 * light);\n"
+    "    float body = saturate(tint.a * (0.10 + 0.84 * d));\n"
+    "    float4 base = avatar.Sample(LinearClamp, v.uv);\n"
+    "    float4 bent = avatar.Sample(LinearClamp, v.uv + n.xy * pixel * 0.46);\n"
+    "    float bend = smoothstep(0.93, 1.0, min(base.a, bent.a)) * saturate(grad.x * grad.x + grad.y * grad.y + 0.15) * 0.8;\n"
+    "    float reflection = saturate(shine * tint.a * 2.25);\n"
+    "    float a = body + (1.0 - body) * (reflection + (1.0 - reflection) * bend);\n"
+    "    float3 rgb = lerp(bent.rgb * bend * (1.0 - body) + gel * body, float3(1.0, 1.0, 1.0), reflection);\n"
+    "    return float4(rgb / max(a, 0.001), coverage * a);\n"
+    "}\n"
+    "technique Draw { pass { vertex_shader = VS(v); pixel_shader = PS(v); } }\n";
+#endif
