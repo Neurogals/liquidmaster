@@ -15,10 +15,15 @@ static void check(unsigned fps)
     float dt = 1.0f / fps;
     for (unsigned i = 0; i < 2; i++)
         film.threads[i] = (lm_thread){.x = (40.5f + 4 * i) / W, .y = 19.65f / H,
-            .length = 0.03f + 0.01f * i, .extension = 1.5f, .mass = 1, .id = i + 1};
+            .length = 0.03f + 0.01f * i, .extension = 1.5f, .mass = 1, .id = i + 1,
+            .color = i ? (lm_rgb){.b=1} : (lm_rgb){.r=1}};
     lm_film_step(&film, &flow, &mask, dt, 0.96f, 4, 1, 200);
     assert(film.threads[0].partner == 2 && film.threads[0].sag > 0);
     assert(film.threads[0].mass < film.threads[1].mass);
+    assert(film.threads[1].color.r > 0 && film.threads[1].color.b > 0);
+    float red_mass = film.threads[0].mass * film.threads[0].color.r +
+                     film.threads[1].mass * film.threads[1].color.r;
+    assert(fabsf(red_mass - 1) < .0001f);
     bool contacted = false;
     for (unsigned i = 0; i < 2 * fps; i++) {
         lm_film_step(&film, &flow, &mask, dt, 0.96f, 4, 1, 200);

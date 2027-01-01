@@ -19,8 +19,8 @@ int main(void)
     assert(!lm_inside(&mask, 0.2f, 0.5f));
 
     lm_flow flow = {0};
-    lm_burst(&flow, &mask, 96, 6, 1, 3, 0.03f, false);
-    lm_burst(&flow, &mask, 96, 6, 1, 3, 0.03f, false);
+    lm_burst(&flow, &mask, 96, 6, 1, 3, 0.03f, false, (lm_rgb){.r=1});
+    lm_burst(&flow, &mask, 96, 6, 1, 3, 0.03f, false, (lm_rgb){.r=1});
     assert(flow.count == 96);
     unsigned attached = 0;
     for (unsigned frame = 0; frame < 60; frame++)

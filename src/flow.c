@@ -1,5 +1,6 @@
 #include "flow.h"
 #include <math.h>
+#include <stddef.h>
 
 static float sample(lm_flow *flow)
 {
@@ -19,13 +20,24 @@ bool lm_inside(const lm_mask *mask, float x, float y)
                        (unsigned)(x * mask->width)] >= 80;
 }
 
-void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
-              unsigned edge, float volume, float spread, bool rainbow)
+void lm_burst_at(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
+                 unsigned edge, float volume, float spread, bool rainbow, lm_rgb color,
+                 const lm_launch *launch)
 {
     if (limit > LM_CAPACITY)
         limit = LM_CAPACITY;
     if (flow->count >= limit)
         return;
+    bool fixed = launch && launch->fixed;
+    unsigned points = fixed ? launch->nozzles.count : 0;
+    if (points > LM_NOZZLES_MAX) points = LM_NOZZLES_MAX;
+    if (fixed && !points) return; /* Never silently shoot from random edges. */
+    if (fixed && launch->all) jets = points;
+    if (jets > limit - flow->count) jets = limit - flow->count;
+    if (!jets) return;
+    float edge_spread = launch ? fminf(1, fmaxf(0, launch->edge_spread)) : .64f;
+    float distribution = launch ? fminf(1, fmaxf(0, launch->aim_distribution)) : 1;
+    unsigned cursor = fixed ? flow->nozzle_cursor % points : 0;
     unsigned top = mask->height, bottom = 0;
     if (mask->valid)
         for (unsigned y = 0; y < mask->height; y++)
@@ -37,16 +49,23 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
                 }
     static const float zones[] = {.20f,.075f,.44f,.67f,.31f,.54f,.13f,.78f,.24f,.06f,.38f,.62f};
     for (unsigned jet = 0; jet < jets; jet++) {
-        uint8_t jet_hue = rainbow ? (uint8_t)(sample(flow) * 256.0f) : 0;
-        unsigned side = edge ? edge : 1 + (unsigned)(sample(flow) * 4);
-        float lane = 0.18f + 0.64f * sample(flow);
-        float x = side == 1 ? -0.02f : side == 2 ? 1.02f : lane;
-        float y = side == 3 ? -0.02f : side == 4 ? 1.02f : lane;
+        lm_rgb jet_color = rainbow ? lm_rgb_from_hue(sample(flow)) : color;
+        float x, y;
+        if (fixed) {
+            lm_point origin = launch->nozzles.points[(cursor + jet) % points];
+            x = origin.x;
+            y = origin.y;
+        } else {
+            unsigned side = edge ? edge : 1 + (unsigned)(sample(flow) * 4);
+            float lane = (1 - edge_spread) * .5f + edge_spread * sample(flow);
+            x = side == 1 ? -0.02f : side == 2 ? 1.02f : lane;
+            y = side == 3 ? -0.02f : side == 4 ? 1.02f : lane;
+        }
         float target_x = mask->valid ? mask->x : 0.5f;
         float target_y = mask->valid ? mask->y : 0.5f;
         float span = 1;
         if (top <= bottom) {
-            float zone = flow->aim ? (flow->aim - 1) * .01f : zones[jet % 12];
+            float zone = flow->aim ? (flow->aim - 1) * .01f : .20f + (zones[jet % 12] - .20f) * distribution;
             span = (bottom - top + 1.0f) / mask->height;
             float row = top + zone * (bottom - top);
             /* Center on the widest continuous segment of the nearest occupied row. */
@@ -71,8 +90,8 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
         unsigned available = (limit - flow->count) / (jets - jet);
         if (total > available)
             total = available;
-        float aim_x = (sample(flow) - 0.5f) * spread * 0.78f;
-        float aim_y = (sample(flow) - 0.5f) * span * spread * 0.14f;
+        float aim_x = (sample(flow) - 0.5f) * spread * 0.78f * distribution;
+        float aim_y = (sample(flow) - 0.5f) * span * spread * 0.14f * distribution;
         for (unsigned j = 0; j < 8 && !lm_inside(mask, target_x + aim_x, target_y + aim_y); j++) {
             aim_x *= 0.72f;
             aim_y *= 0.72f;
@@ -103,11 +122,20 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
             flow->drops[flow->count++] = (lm_drop){
                 .x = x, .y = y, .vx = (target_x + a - x) / t,
                 .vy = (target_y + b - y) / t - 0.65f * t,
-                .radius = radius, .age = -lag, .link = -1, .hue = jet_hue,
+                .radius = radius, .age = -lag, .link = -1, .color = jet_color,
                 .contact_after = front ? t * (0.978f + 0.02f * sample(flow)) : 0
             };
         }
     }
+    if (fixed)
+        flow->nozzle_cursor = (cursor + jets) % points;
+}
+
+/* Existing callers get the original directional behavior and default spread. */
+void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
+              unsigned edge, float volume, float spread, bool rainbow, lm_rgb color)
+{
+    lm_burst_at(flow, mask, limit, jets, edge, volume, spread, rainbow, color, NULL);
 }
 
 float lm_opacity(const lm_drop *d, float flight, float hold, float fade)

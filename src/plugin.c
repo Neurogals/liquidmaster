@@ -6,6 +6,7 @@
 #include "remote.h"
 #include "liquid_effect.h"
 #include <string.h>
+#include <stdio.h>
 
 void lm_register_sound(void);
 void lm_sound_trigger(long long bus);
@@ -30,7 +31,7 @@ typedef struct {
     lm_mask mask;
     lm_flow flow;
     lm_film film;
-    uint8_t density[LM_GRID * LM_GRID * 4];
+    float density[LM_GRID * LM_GRID * 4];
     gs_texture_t *density_texture;
     gs_effect_t *liquid_shader;
     bool shader_attempted;
@@ -189,6 +190,13 @@ static void defaults(obs_data_t *s)
     obs_data_set_default_double(s, "lm_gap", 2);
     obs_data_set_default_int(s, "quality", 1);
     obs_data_set_default_int(s, "edge", 0);
+    obs_data_set_default_int(s, "launch_mode", 0);
+    obs_data_set_default_int(s, "nozzle_units", 0);
+    obs_data_set_default_string(s, "nozzle_points", "5,20\n95,20");
+    obs_data_set_default_bool(s, "nozzle_all", true);
+    obs_data_set_default_bool(s, "nozzle_guides", false);
+    obs_data_set_default_double(s, "edge_spread", 64);
+    obs_data_set_default_double(s, "aim_distribution", 100);
     obs_data_set_default_int(s, "aim", -1);
     obs_data_set_default_int(s, "jets", 2);
     obs_data_set_default_int(s, "color", 0xe9a33c);
@@ -202,6 +210,45 @@ static void defaults(obs_data_t *s)
     obs_data_set_default_double(s, "fade", 0.65);
 }
 
+static lm_nozzles nozzle_settings(obs_data_t *s, unsigned w, unsigned h)
+{
+    return lm_parse_nozzles(obs_data_get_string(s, "nozzle_points"),
+                            obs_data_get_int(s, "nozzle_units") == 1, w, h);
+}
+
+static bool launch_ui(void *data, obs_properties_t *p, obs_property_t *prop, obs_data_t *s)
+{
+    (void)prop;
+    bool fixed = obs_data_get_int(s, "launch_mode") == 1;
+    obs_property_set_visible(obs_properties_get(p, "edge"), !fixed);
+    obs_property_set_visible(obs_properties_get(p, "edge_spread"), !fixed);
+    const char *names[] = {"nozzle_units", "nozzle_points", "nozzle_all", "nozzle_guides", "nozzle_info"};
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
+        obs_property_set_visible(obs_properties_get(p, names[i]), fixed);
+    obs_property_set_visible(obs_properties_get(p, "jets"), !fixed || !obs_data_get_bool(s, "nozzle_all"));
+    if (fixed) {
+        liquid_filter *f = data;
+        obs_source_t *target = f ? obs_filter_get_target(f->context) : NULL;
+        unsigned w = target ? obs_source_get_base_width(target) : 0;
+        unsigned h = target ? obs_source_get_base_height(target) : 0;
+        obs_property_t *info = obs_properties_get(p, "nozzle_info");
+        if (obs_data_get_int(s, "nozzle_units") == 1 && (!w || !h)) {
+            obs_property_set_description(info, "Source dimensions unavailable. Pixel positions will be checked when firing.");
+            obs_property_text_set_info_type(info, OBS_TEXT_INFO_WARNING);
+        } else {
+            lm_nozzles points = nozzle_settings(s, w, h);
+            char description[256];
+            snprintf(description, sizeof description,
+                     "%u valid / %u invalid / %u over limit. Source %u x %u. Invalid lines are skipped; zero valid points = no burst.",
+                     points.count, points.invalid, points.overflow, w, h);
+            obs_property_set_description(info, description);
+            obs_property_text_set_info_type(info, !points.count ? OBS_TEXT_INFO_ERROR :
+                (points.invalid || points.overflow) ? OBS_TEXT_INFO_WARNING : OBS_TEXT_INFO_NORMAL);
+        }
+    }
+    return true;
+}
+
 static obs_properties_t *properties(void *data)
 {
     obs_properties_t *p = obs_properties_create();
@@ -209,16 +256,34 @@ static obs_properties_t *properties(void *data)
     obs_property_list_add_int(q, "Low", 0);
     obs_property_list_add_int(q, "Medium", 1);
     obs_property_list_add_int(q, "High", 2);
+    q = obs_properties_add_list(p, "launch_mode", "Launch mode", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(q, "Direction (original)", 0);
+    obs_property_list_add_int(q, "Fixed nozzle points", 1);
+    obs_property_set_modified_callback2(q, launch_ui, data);
     q = obs_properties_add_list(p, "edge", "Launch from", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
     obs_property_list_add_int(q, "Random", 0);
     obs_property_list_add_int(q, "Left", 1);
     obs_property_list_add_int(q, "Right", 2);
     obs_property_list_add_int(q, "Top", 3);
     obs_property_list_add_int(q, "Bottom", 4);
+    obs_properties_add_float_slider(p, "edge_spread", "Origin spread along edge (%)", 0, 100, 1);
+    q = obs_properties_add_list(p, "nozzle_units", "Nozzle coordinates", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_INT);
+    obs_property_list_add_int(q, "Percent of source", 0);
+    obs_property_list_add_int(q, "Pixels in source", 1);
+    obs_property_set_modified_callback2(q, launch_ui, data);
+    q = obs_properties_add_text(p, "nozzle_points", "Nozzle points (X,Y, one per line)", OBS_TEXT_MULTILINE);
+    obs_property_set_long_description(q, "Top-left is 0,0. Use a decimal point. Up to 64 points; blank lines and # comments allowed. Coordinates are relative to the filtered source, not the output scene. Replace the values when switching units.");
+    obs_property_set_modified_callback2(q, launch_ui, data);
+    q = obs_properties_add_text(p, "nozzle_info", "Enter X,Y coordinates.", OBS_TEXT_INFO);
+    obs_property_text_set_info_word_wrap(q, true);
+    q = obs_properties_add_bool(p, "nozzle_all", "Fire all nozzles (one jet each)");
+    obs_property_set_modified_callback2(q, launch_ui, data);
+    obs_properties_add_bool(p, "nozzle_guides", "Show nozzle guides (VISIBLE IN OUTPUT)");
     obs_properties_add_int_slider(p, "aim", "Aim from top (%), -1 = Auto", -1, 100, 1);
     obs_properties_add_int_slider(p, "jets", "Jets", 1, 12, 1);
     obs_properties_add_float_slider(p, "volume", "Burst volume", 0.2, 6.0, 0.1);
-    obs_properties_add_float_slider(p, "spread", "Spread", 0.02, 1.20, 0.01);
+    obs_properties_add_float_slider(p, "aim_distribution", "Jet aim distribution (%)", 0, 100, 1);
+    obs_properties_add_float_slider(p, "spread", "Spray spread", 0, 1.20, 0.01);
     obs_properties_add_color(p, "color", "Liquid color");
     obs_properties_add_bool(p, "rainbow", "Rainbow bursts (multicolor jets)");
     obs_properties_add_float_slider(p, "opacity", "Opacity", 0.05, 3.0, 0.01);
@@ -349,7 +414,7 @@ static bool prepare_liquid_shader(liquid_filter *f)
         bfree(error);
     }
     if (f->liquid_shader && !f->density_texture && f->mask.width && f->mask.height)
-        f->density_texture = gs_texture_create(f->mask.width, f->mask.height, GS_RGBA, 1, NULL, GS_DYNAMIC);
+        f->density_texture = gs_texture_create(f->mask.width, f->mask.height, GS_RGBA32F, 1, NULL, GS_DYNAMIC);
     return f->liquid_shader && f->density_texture;
 }
 
@@ -358,25 +423,13 @@ static uint32_t tinted(uint32_t color, float a)
     return (color & 0x00ffffff) | ((uint32_t)(255 * fminf(1, fmaxf(0, a))) << 24);
 }
 
-static float hue_chan(float h, float offset)
-{
-    return fminf(1, fmaxf(0, fabsf(fmodf(h + offset, 1.0f) * 6.0f - 3.0f) - 1.0f));
-}
-
-static uint32_t hue_rgb(uint8_t hue)
-{
-    float h = hue / 255.0f;
-    return (uint32_t)(255 * hue_chan(h, 0)) |
-           ((uint32_t)(255 * hue_chan(h, 0.6667f)) << 8) |
-           ((uint32_t)(255 * hue_chan(h, 0.3333f)) << 16);
-}
-
-static void draw_arch(const liquid_filter *f, const lm_thread *a, uint32_t color,
+static void draw_arch(const liquid_filter *f, const lm_thread *a,
                       float opacity, float lead_x, float lead_y)
 {
-    if (!a->partner || a->bond < 0.02f)
+    if (!a->partner || a->partner > LM_THREADS || a->bond < 0.02f)
         return;
     const lm_thread *b = &f->film.threads[a->partner - 1];
+    if (b->mass <= 0 || a->peer_id != b->id) return;
     float volume = fminf(a->mass, b->mass);
     float width = fmaxf(0.65f, f->height * 0.0026f * sqrtf(volume));
     float alpha = opacity * a->bond * fminf(1, volume * 6);
@@ -396,12 +449,13 @@ static void draw_arch(const liquid_filter *f, const lm_thread *a, uint32_t color
         float nx = -slope * inv, ny = dx * inv;
         if (k) {
             uint32_t light = tinted(0xffffff, alpha * 0.92f);
-            uint32_t body = tinted(color, alpha * 0.46f);
+            uint32_t prev_body = tinted(lm_rgb_to_obs(lm_rgb_lerp(a->color, b->color, (k - 1) / 16.0f)), alpha * 0.46f);
+            uint32_t body = tinted(lm_rgb_to_obs(lm_rgb_lerp(a->color, b->color, u)), alpha * 0.46f);
             vertex(px - rx, py - ry, light);
-            vertex(px + rx, py + ry, body);
+            vertex(px + rx, py + ry, prev_body);
             vertex(cx - nx, cy - ny, light);
             vertex(cx - nx, cy - ny, light);
-            vertex(px + rx, py + ry, body);
+            vertex(px + rx, py + ry, prev_body);
             vertex(cx + nx, cy + ny, body);
         }
         px = cx;
@@ -411,8 +465,7 @@ static void draw_arch(const liquid_filter *f, const lm_thread *a, uint32_t color
     }
 }
 
-static void draw_threads(const liquid_filter *f, uint32_t color, bool rainbow,
-                         float opacity, float lead_x, float lead_y)
+static void draw_threads(const liquid_filter *f, float opacity, float lead_x, float lead_y)
 {
     gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
     struct vec4 white;
@@ -424,9 +477,9 @@ static void draw_threads(const liquid_filter *f, uint32_t color, bool rainbow,
             const lm_thread *t = &f->film.threads[i];
             if (t->mass <= 0)
                 continue;
-            uint32_t thread_color = rainbow ? hue_rgb(t->hue) : color;
+            uint32_t thread_color = lm_rgb_to_obs(t->color);
             float x = (t->x + lead_x) * f->width, y = (t->y + lead_y) * f->height;
-            draw_arch(f, t, thread_color, opacity, lead_x, lead_y);
+            draw_arch(f, t, opacity, lead_x, lead_y);
             float length = fmaxf(2, t->length * f->height);
             float scale = fminf(f->width, f->height);
             float root = fminf(0.019f * scale, (0.0015f + sqrtf(t->mass) * 0.006f) * scale);
@@ -475,32 +528,27 @@ static void draw_threads(const liquid_filter *f, uint32_t color, bool rainbow,
     }
 }
 
-static void draw_liquid(liquid_filter *f, uint32_t color, bool rainbow, float opacity, float flight, float viscosity)
+static void draw_liquid(liquid_filter *f, float opacity, float flight, float viscosity)
 {
     unsigned width = f->mask.width, height = f->mask.height;
     float delay = fminf(0.036f, fmaxf(0, f->render_time - f->mask_at));
     float lead_x = f->velocity_x * delay, lead_y = f->velocity_y * delay;
     lm_density(&f->film, &f->flow, &f->mask, flight, viscosity, lead_x, lead_y, f->density);
-    gs_texture_set_image(f->density_texture, f->density, width * 4, false);
+    gs_texture_set_image(f->density_texture, (const uint8_t *)f->density, width * 4 * sizeof(float), false);
     gs_effect_t *shader = f->liquid_shader;
-    struct vec4 tint;
     struct vec2 pixel;
-    vec4_set(&tint, (color & 255) / 255.0f, ((color >> 8) & 255) / 255.0f,
-             ((color >> 16) & 255) / 255.0f, opacity);
     vec2_set(&pixel, 1.0f / width, 1.0f / height);
     gs_effect_set_texture(gs_effect_get_param_by_name(shader, "image"), f->density_texture);
     gs_effect_set_texture(gs_effect_get_param_by_name(shader, "avatar"), gs_texrender_get_texture(f->source_capture));
-    gs_effect_set_vec4(gs_effect_get_param_by_name(shader, "tint"), &tint);
+    gs_effect_set_float(gs_effect_get_param_by_name(shader, "opacity"), opacity);
     gs_effect_set_vec2(gs_effect_get_param_by_name(shader, "pixel"), &pixel);
-    gs_effect_set_float(gs_effect_get_param_by_name(shader, "rainbow"), rainbow ? 1.0f : 0.0f);
     while (gs_effect_loop(shader, "Draw"))
         gs_draw_sprite(f->density_texture, 0, f->width, f->height);
     if (f->film.active)
-        draw_threads(f, color, rainbow, opacity, lead_x, lead_y);
+        draw_threads(f, opacity, lead_x, lead_y);
 }
 
-static void draw_drops(const liquid_filter *f, uint32_t color, bool rainbow,
-                       float opacity, float flight, float hold, float fade, float viscosity)
+static void draw_drops(const liquid_filter *f, float opacity, float flight, float hold, float fade, float viscosity)
 {
     static const float circle[8][2] = {
         {1,0}, {0.7071f,0.7071f}, {0,1}, {-0.7071f,0.7071f},
@@ -520,7 +568,7 @@ static void draw_drops(const liquid_filter *f, uint32_t color, bool rainbow,
             unsigned a = (unsigned)(255 * opacity * lm_opacity(d, flight, hold, fade));
             if (!a)
                 continue;
-            uint32_t drop_color = rainbow ? hue_rgb(d->hue) : color;
+            uint32_t drop_color = lm_rgb_to_obs(d->color);
             uint32_t fill = (drop_color & 0x00ffffff) | (a << 24);
             uint32_t rim = (drop_color & 0x00ffffff) | ((a / 2) << 24);
             float x = (d->x + (d->attached ? lead_x : 0)) * f->width;
@@ -538,7 +586,7 @@ static void draw_drops(const liquid_filter *f, uint32_t color, bool rainbow,
                 if (distance > 0.1f) {
                     unsigned other_a = (unsigned)(255 * opacity * lm_opacity(other, flight, hold, fade));
                     unsigned bridge_a = a < other_a ? a : other_a;
-                    uint32_t bridge = (drop_color & 0x00ffffff) | ((bridge_a * 4 / 5) << 24);
+                    uint32_t bridge = tinted(lm_rgb_to_obs(lm_rgb_lerp(d->color, other->color, .5f)), (bridge_a * 4 / 5) / 255.0f);
                     float nx = (y - yy) / distance, ny = (xx - x) / distance;
                     float ra = r * 0.58f, rb = other->radius * base * 0.58f;
                     vertex(x + nx * ra, y + ny * ra, bridge);
@@ -567,6 +615,31 @@ static float number(obs_data_t *settings, const char *key, float min, float max)
     return fminf(max, fmaxf(min, (float)obs_data_get_double(settings, key)));
 }
 
+static void draw_nozzle_guides(const lm_nozzles *points, unsigned w, unsigned h)
+{
+    if (!points->count) return;
+    gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_SOLID);
+    struct vec4 white;
+    vec4_set(&white, 1, 1, 1, 1);
+    gs_effect_set_vec4(gs_effect_get_param_by_name(effect, "color"), &white);
+    float radius = fmaxf(5, fminf(w, h) * .012f);
+    while (gs_effect_loop(effect, "SolidColored")) {
+        gs_render_start(true);
+        for (unsigned i = 0; i < points->count; i++) {
+            float x = points->points[i].x * w, y = points->points[i].y * h;
+            uint32_t c = 0xff00eaff; /* yellow */
+            vertex(x - radius, y, c); vertex(x + radius, y, c);
+            vertex(x, y - radius, c); vertex(x, y + radius, c);
+            for (unsigned k = 0; k < 16; k++) {
+                float a = k * 6.283185307f / 16, b = (k + 1) * 6.283185307f / 16;
+                vertex(x + cosf(a)*radius, y + sinf(a)*radius, c);
+                vertex(x + cosf(b)*radius, y + sinf(b)*radius, c);
+            }
+        }
+        gs_render_stop(GS_LINES);
+    }
+}
+
 static void render(void *data, gs_effect_t *unused)
 {
     (void)unused;
@@ -578,13 +651,20 @@ static void render(void *data, gs_effect_t *unused)
     f->elapsed = 0;
     f->render_time += dt;
     f->pending = f->pending || fire;
-    if (!f->pending && !f->flow.count && !f->film.active) {
+    obs_data_t *s = obs_source_get_settings(f->context);
+    bool fixed = obs_data_get_int(s, "launch_mode") == 1;
+    bool guides = fixed && obs_data_get_bool(s, "nozzle_guides");
+    bool idle = !f->pending && !f->flow.count && !f->film.active;
+    if (idle) {
         f->staged = 0;
         f->mask.valid = false;
         f->velocity_x = f->velocity_y = 0;
         f->mask_timer = 0;
-        obs_source_skip_video_filter(f->context);
-        return;
+        if (!guides) {
+            obs_data_release(s);
+            obs_source_skip_video_filter(f->context);
+            return;
+        }
     }
     obs_source_t *target = obs_filter_get_target(f->context);
     obs_source_t *parent = obs_filter_get_parent(f->context);
@@ -594,10 +674,10 @@ static void render(void *data, gs_effect_t *unused)
         f->flow.count = 0;
         memset(&f->film, 0, sizeof f->film);
         f->pending = false;
+        obs_data_release(s);
         obs_source_skip_video_filter(f->context);
         return;
     }
-    obs_data_t *s = obs_source_get_settings(f->context);
     long long quality = obs_data_get_int(s, "quality");
     const budget b = budgets[quality >= 0 && quality < 3 ? quality : 1];
     if (f->flow.count > b.particles)
@@ -624,6 +704,22 @@ static void render(void *data, gs_effect_t *unused)
         return;
     }
     gs_texture_t *texture = gs_texrender_get_texture(f->source_capture);
+    lm_launch launch = {.fixed = fixed, .all = obs_data_get_bool(s, "nozzle_all"),
+                        .edge_spread = number(s, "edge_spread", 0, 100) * .01f,
+                        .aim_distribution = number(s, "aim_distribution", 0, 100) * .01f};
+    if (fixed && (guides || f->pending))
+        launch.nozzles = nozzle_settings(s, width, height);
+    if (idle) {
+        /* Guide-only output does not read back a mask or run the simulation. */
+        gs_blend_state_push();
+        gs_enable_blending(true);
+        gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
+        draw_texture(texture, width, height);
+        draw_nozzle_guides(&launch.nozzles, width, height);
+        gs_blend_state_pop();
+        obs_data_release(s);
+        return;
+    }
     f->mask.dx = f->mask.dy = 0;
     if (f->staged && dt > 0) {
         read_mask(f, f->stage[1u - f->slot]);
@@ -640,9 +736,11 @@ static void render(void *data, gs_effect_t *unused)
         unsigned edge = (unsigned)fmax(0, fmin(4, (double)obs_data_get_int(s, "edge")));
         f->flow.aim = 1 + (int)fmax(-1, fmin(100, (double)obs_data_get_int(s, "aim")));
         unsigned before = f->flow.count;
-        lm_burst(&f->flow, &f->mask, b.particles, jets, edge,
-                 number(s, "volume", 0.2f, 6), number(s, "spread", 0.02f, 1.20f),
-                 obs_data_get_bool(s, "rainbow"));
+        if (fixed && !launch.nozzles.count)
+            blog(LOG_WARNING, "[Liquidmaster] No valid fixed nozzle points; burst skipped");
+        lm_burst_at(&f->flow, &f->mask, b.particles, jets, edge,
+                    number(s, "volume", 0.2f, 6), number(s, "spread", 0, 1.20f),
+                    obs_data_get_bool(s, "rainbow"), lm_rgb_from_obs((uint32_t)obs_data_get_int(s, "color")), &launch);
         if (f->flow.count > before && obs_source_active(parent))
             lm_sound_trigger(obs_data_get_int(s, "sound_bus"));
     }
@@ -661,13 +759,13 @@ static void render(void *data, gs_effect_t *unused)
     gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
     draw_texture(texture, f->width, f->height);
     gs_blend_function_separate(GS_BLEND_SRCALPHA, GS_BLEND_INVSRCALPHA, GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
-    uint32_t color = (uint32_t)obs_data_get_int(s, "color");
-    bool rainbow = obs_data_get_bool(s, "rainbow");
     float opacity = number(s, "opacity", 0.05f, 3);
     if (combined)
-        draw_liquid(f, color, rainbow, opacity, flight, viscosity);
+        draw_liquid(f, opacity, flight, viscosity);
     else
-        draw_drops(f, color, rainbow, fminf(1, opacity), flight, hold, fade, viscosity);
+        draw_drops(f, fminf(1, opacity), flight, hold, fade, viscosity);
+    if (guides)
+        draw_nozzle_guides(&launch.nozzles, width, height);
     gs_blend_state_pop();
     obs_data_release(s);
 }
