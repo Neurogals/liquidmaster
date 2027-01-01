@@ -20,7 +20,7 @@ bool lm_inside(const lm_mask *mask, float x, float y)
 }
 
 void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
-              unsigned edge, float volume, float spread, bool rainbow)
+              unsigned edge, float volume, float spread, bool rainbow, lm_rgb color)
 {
     if (limit > LM_CAPACITY)
         limit = LM_CAPACITY;
@@ -37,7 +37,7 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
                 }
     static const float zones[] = {.20f,.075f,.44f,.67f,.31f,.54f,.13f,.78f,.24f,.06f,.38f,.62f};
     for (unsigned jet = 0; jet < jets; jet++) {
-        uint8_t jet_hue = rainbow ? (uint8_t)(sample(flow) * 256.0f) : 0;
+        lm_rgb jet_color = rainbow ? lm_rgb_from_hue(sample(flow)) : color;
         unsigned side = edge ? edge : 1 + (unsigned)(sample(flow) * 4);
         float lane = 0.18f + 0.64f * sample(flow);
         float x = side == 1 ? -0.02f : side == 2 ? 1.02f : lane;
@@ -103,7 +103,7 @@ void lm_burst(lm_flow *flow, const lm_mask *mask, unsigned limit, unsigned jets,
             flow->drops[flow->count++] = (lm_drop){
                 .x = x, .y = y, .vx = (target_x + a - x) / t,
                 .vy = (target_y + b - y) / t - 0.65f * t,
-                .radius = radius, .age = -lag, .link = -1, .hue = jet_hue,
+                .radius = radius, .age = -lag, .link = -1, .color = jet_color,
                 .contact_after = front ? t * (0.978f + 0.02f * sample(flow)) : 0
             };
         }

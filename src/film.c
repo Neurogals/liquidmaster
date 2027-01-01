@@ -10,8 +10,9 @@ static void deposit(lm_film *f, const lm_mask *m, const lm_drop *d)
             int x = cx + dx, y = cy + dy;
             if (x >= 0 && y >= 0 && x < (int)m->width && y < (int)m->height &&
                 m->alpha[y * m->width + x] >= 80) {
-                f->wet[y * m->width + x] += (dx == 0 && dy == 0 ? 1.0f : 0.28f) * d->radius * 78;
-                f->hue[y * m->width + x] = d->hue;
+                unsigned idx = y * m->width + x;
+                lm_mix(&f->wet[idx], &f->color[idx],
+                       (dx == 0 && dy == 0 ? 1.0f : 0.28f) * d->radius * 78, d->color);
             }
         }
 }
@@ -23,7 +24,7 @@ static float adhesion(float x, float y)
     return 0.5f + 0.29f * sinf(49 * x + 17 * y) + 0.21f * sinf(117 * x - 33 * y);
 }
 
-static lm_thread *thread_at(lm_film *f, float x, float y, float spacing, float grip, float slope, uint8_t hue)
+static lm_thread *thread_at(lm_film *f, float x, float y, float spacing, float grip, float slope)
 {
     lm_thread *free_slot = NULL;
     for (unsigned i = 0; i < LM_THREADS; i++) {
@@ -40,23 +41,31 @@ static lm_thread *thread_at(lm_film *f, float x, float y, float spacing, float g
             .x = x, .y = y, .length = 0.002f, .id = ++f->next_id,
             .pin = 0.025f + 0.25f * grip,
             .extension = 0.58f + 0.92f * grip,
-            .drift = slope * 0.06f + (grip - 0.5f) * 0.05f,
-            .hue = hue
+            .drift = slope * 0.06f + (grip - 0.5f) * 0.05f
         };
     return free_slot;
+}
+
+/* Move mass and its dye together. Normalize once after all contributions. */
+static void transport(lm_film *f, unsigned idx, float mass, lm_rgb color)
+{
+    if (mass <= 0) return;
+    f->next[idx] += mass;
+    f->next_pigment[idx] = lm_rgb_add(f->next_pigment[idx], lm_rgb_scale(color, mass));
 }
 
 static void move_film(lm_film *f, const lm_mask *m, float dt, float viscosity, float extra, float drying)
 {
     unsigned width = m->width, height = m->height;
     memset(f->next, 0, width * height * sizeof(float));
+    memset(f->next_pigment, 0, width * height * sizeof(lm_rgb));
     const float shift_x = m->dx * width, shift_y = m->dy * height;
     for (unsigned y = 0; y < height; y++) {
         for (unsigned x = 0; x < width; x++) {
             float mass = f->wet[y * width + x] * drying;
             if (mass < 0.005f)
                 continue;
-            uint8_t cell_hue = f->hue[y * width + x];
+            lm_rgb cell_color = f->color[y * width + x];
             float xx = x + shift_x, yy = y + shift_y;
             int ix = (int)floorf(xx), iy = (int)floorf(yy);
             float fx = xx - ix, fy = yy - iy;
@@ -90,10 +99,9 @@ static void move_film(lm_film *f, const lm_mask *m, float dt, float viscosity, f
                         if (px + 1 < (int)width && m->alpha[idx + width + 1] >= 80 && f->wet[idx + width + 1] > peak)
                             side = 1;
                         float diversion = side ? run * (0.15f + 0.32f * viscosity) : 0;
-                        f->next[idx + width + side] += diversion;
-                        f->next[idx + width] += run - diversion;
-                        f->next_hue[idx + width + side] = cell_hue;
-                        f->next_hue[idx + width] = cell_hue;
+                        if (side)
+                            transport(f, idx + width + side, diversion, cell_color);
+                        transport(f, idx + width, run - diversion, cell_color);
                     } else if (dt > 0 && run > 0) {
                         /* Drain along a sloped edge before forming a pendant drop. */
                         bool left = px > 0 && py + 1 < (int)height && m->alpha[idx + width - 1] >= 80;
@@ -102,34 +110,32 @@ static void move_film(lm_film *f, const lm_mask *m, float dt, float viscosity, f
                         if (left || right) {
                             float side = run * (0.88f - 0.22f * viscosity);
                             if (left)
-                                f->next[idx + width - 1] += right ? side * 0.5f : side;
+                                transport(f, idx + width - 1, right ? side * 0.5f : side, cell_color);
                             if (right)
-                                f->next[idx + width + 1] += left ? side * 0.5f : side;
-                            f->next_hue[idx + width - 1] = cell_hue;
-                            f->next_hue[idx + width + 1] = cell_hue;
+                                transport(f, idx + width + 1, left ? side * 0.5f : side, cell_color);
                             run -= side;
                             part -= side;
                         }
                         float threshold = 0.08f + grip * 0.17f + fabsf(slope) * 0.18f;
                         lm_thread *t = mass > threshold ?
-                            thread_at(f, u, v, 2.4f / width, grip, slope, cell_hue) : NULL;
+                            thread_at(f, u, v, 2.4f / width, grip, slope) : NULL;
                         if (t) {
                             run = fminf(run, 8 - t->mass);
-                            t->mass += run;
+                            lm_mix(&t->mass, &t->color, run, cell_color);
                         } else {
                             run = 0;
                         }
                     } else {
                         run = 0;
                     }
-                    f->next[idx] += part - run;
-                    f->next_hue[idx] = cell_hue;
+                    transport(f, idx, part - run, cell_color);
                 }
         }
     }
     for (unsigned i = 0; i < width * height; i++) {
         f->wet[i] = fminf(12, f->next[i]);
-        f->hue[i] = f->wet[i] >= 0.005f ? f->next_hue[i] : 0;
+        /* Normalize with the actual mass before applying the existing cap. */
+        f->color[i] = f->next[i] > 0 ? lm_rgb_scale(f->next_pigment[i], 1 / f->next[i]) : (lm_rgb){0};
         f->active |= f->wet[i] >= 0.005f;
     }
 }
@@ -140,7 +146,7 @@ static void release_tip(lm_thread *t, lm_flow *flow, unsigned limit)
         flow->drops[flow->count++] = (lm_drop){
             .x = t->x + t->offset, .y = t->y + t->length, .vy = t->speed, .vx = t->drift,
             .radius = 0.003f + 0.006f * sqrtf(t->mass), .runoff = t->mass,
-            .link = -1, .hue = t->hue
+            .link = -1, .color = t->color
         };
     t->mass = 0;
 }
@@ -234,7 +240,7 @@ static void join_threads(lm_film *film, const lm_mask *m, float dt, float viscos
         lm_thread *lower = dy > 0 ? b : a;
         float volume = fminf(8 - lower->mass, transfer * upper->mass);
         upper->mass -= volume;
-        lower->mass += volume;
+        lm_mix(&lower->mass, &lower->color, volume, upper->color);
         float sag = (0.008f + 0.029f * sqrtf(fminf(a->mass, b->mass))) * a->bond;
         a->sag += (sag - a->sag) * (1 - expf(-dt * 7));
     }
@@ -264,7 +270,7 @@ static bool touches_surface(lm_thread *t, const lm_mask *m)
     return false;
 }
 
-static void spread_impact(lm_film *f, const lm_mask *m, float x, float y, float amount, uint8_t hue)
+static void spread_impact(lm_film *f, const lm_mask *m, float x, float y, float amount, lm_rgb color)
 {
     int cx = (int)(x * m->width), cy = (int)(y * m->height);
     if (!lm_inside(m, x, y))
@@ -286,8 +292,7 @@ static void spread_impact(lm_film *f, const lm_mask *m, float x, float y, float 
         }
     }
     for (unsigned i = 0; i < count; i++) {
-        f->wet[cells[i]] += amount * weights[i] / sum;
-        f->hue[cells[i]] = hue;
+        lm_mix(&f->wet[cells[i]], &f->color[cells[i]], amount * weights[i] / sum, color);
     }
     f->active = true;
 }
@@ -321,7 +326,7 @@ void lm_film_step(lm_film *f, lm_flow *flow, const lm_mask *m,
         const lm_drop *d = &flow->drops[i];
         if (d->attached) {
             if (d->runoff > 0)
-                spread_impact(f, m, d->x, d->y, d->runoff, d->hue);
+                spread_impact(f, m, d->x, d->y, d->runoff, d->color);
             else
                 deposit(f, m, d);
             f->active = true;
@@ -353,7 +358,7 @@ void lm_film_step(lm_film *f, lm_flow *flow, const lm_mask *m,
             if (t->contact_time > 0.10f + 0.38f * thickness || t->stretch >= 1)
                 drain = 1;
             float amount = t->mass * drain;
-            spread_impact(f, m, t->x + t->offset, t->y + t->length, amount, t->hue);
+            spread_impact(f, m, t->x + t->offset, t->y + t->length, amount, t->color);
             t->mass -= amount;
             t->speed = 0;
             continue;
@@ -368,20 +373,28 @@ void lm_film_step(lm_film *f, lm_flow *flow, const lm_mask *m,
     join_threads(f, m, dt, viscosity);
 }
 
-static uint8_t encode(float value) { return (uint8_t)(255 * fminf(1, fmaxf(0, value))); }
+/* Shared optical field: RGB is the weighted sum of dye; A is density.
+ * The shader filters these together, then divides RGB by A. */
+static void optical_add(float *pixel, float density, lm_rgb color)
+{
+    pixel[0] += density * color.r;
+    pixel[1] += density * color.g;
+    pixel[2] += density * color.b;
+    pixel[3] += density;
+}
 
 void lm_density(const lm_film *f, const lm_flow *flow, const lm_mask *m,
-                float flight, float viscosity, float lead_x, float lead_y, uint8_t *rgba)
+                float flight, float viscosity, float lead_x, float lead_y, float *rgba)
 {
     unsigned w = m->width, h = m->height;
-    memset(rgba, 0, w * h * 4);
+    memset(rgba, 0, w * h * 4 * sizeof(float));
     for (unsigned y = 0; y < h; y++)
         for (unsigned x = 0; x < w; x++) {
             int sx = (int)floorf(x - lead_x * w + 0.5f);
             int sy = (int)floorf(y - lead_y * h + 0.5f);
             if (sx >= 0 && sy >= 0 && sx < (int)w && sy < (int)h) {
-                rgba[4 * (y * w + x)] = encode(f->wet[sy * w + sx] * 0.52f);
-                rgba[4 * (y * w + x) + 2] = f->hue[sy * w + sx];
+                unsigned cell = sy * w + sx;
+                optical_add(&rgba[4 * (y * w + x)], f->wet[cell] * 0.52f, f->color[cell]);
             }
         }
     for (unsigned i = 0; i < flow->count; i++) {
@@ -404,10 +417,18 @@ void lm_density(const lm_film *f, const lm_flow *flow, const lm_mask *m,
                 float across = (ay * ux - ax * uy) / short_r;
                 float kernel = 1 - along * along - across * across;
                 if (kernel > 0) {
-                    uint8_t *air = &rgba[4 * (y * w + x) + 1];
-                    *air = encode(*air / 255.0f + kernel * kernel * strength * 0.68f);
-                    rgba[4 * (y * w + x) + 3] = d->hue;
+                    optical_add(&rgba[4 * (y * w + x)], kernel * kernel * strength * 0.68f, d->color);
                 }
             }
+    }
+    for (unsigned i = 0; i < w * h; i++) {
+        float *p = &rgba[4 * i];
+        if (p[3] > 1) {
+            float scale = 1 / p[3];
+            p[0] *= scale;
+            p[1] *= scale;
+            p[2] *= scale;
+            p[3] = 1;
+        }
     }
 }
